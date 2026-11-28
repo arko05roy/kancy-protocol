@@ -8,9 +8,15 @@
 
 <p align="center"><b>Anyone can manage other people's Uniswap liquidity, because they lose first.</b></p>
 
+<p align="center">
+  <a href="https://kancy-protocol.vercel.app"><b>🌐 Live app</b></a> ·
+  <a href="https://kancy-protocol.vercel.app/deck">Pitch deck</a> ·
+  <a href="docs/Kancy-PRD.md">PRD</a>
+</p>
+
 Kancy is a Uniswap v4 hook and vault system for actively managed ETH/USDC liquidity. Managers put up a USDC **first-loss stake**, Curators pick which Managers to back, and Depositors fund the Curators' vaults. When a Manager loses money, the loss comes out of the Manager's stake before any Depositor capital is touched.
 
-Live on **Unichain Sepolia** (chain 1301).
+Live at **[kancy-protocol.vercel.app](https://kancy-protocol.vercel.app)**, running on **Unichain Sepolia** (chain 1301).
 
 ---
 
@@ -290,7 +296,7 @@ pnpm install
 pnpm start            # GraphQL at http://localhost:42069/graphql
 ```
 
-**Frontend**
+**Frontend** (hosted at [kancy-protocol.vercel.app](https://kancy-protocol.vercel.app))
 ```bash
 cd frontend
 cp .env.example .env.local
