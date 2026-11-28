@@ -1,6 +1,12 @@
-# Kancy Protocol
+<p align="center">
+  <img src="docs/assets/banner.png" alt="Kancy Protocol: anyone can manage other people's Uniswap liquidity, because they lose first" width="100%">
+</p>
 
-**Anyone can manage other people's Uniswap liquidity, because they lose first.**
+<h1 align="center">
+  <img src="docs/assets/logo.png" alt="" width="56" align="center">&nbsp;Kancy Protocol
+</h1>
+
+<p align="center"><b>Anyone can manage other people's Uniswap liquidity, because they lose first.</b></p>
 
 Kancy is a Uniswap v4 hook and vault system for actively managed ETH/USDC liquidity. Managers put up a USDC **first-loss stake**, Curators pick which Managers to back, and Depositors fund the Curators' vaults. When a Manager loses money, the loss comes out of the Manager's stake before any Depositor capital is touched.
 
@@ -45,10 +51,49 @@ About **$10B** sits in curated lending vaults on Morpho (up from $6.6B a year ea
 | **Depositor** | Deposits USDC into a Vault and withdraws at the end of an Epoch |
 | **Keeper** | Anyone. Calls `settleEpoch()` when an Epoch ends and earns a small bounty |
 
+```mermaid
+flowchart LR
+    D["👤 Depositors"] -- "deposit USDC" --> V["🏦 Curator Vault"]
+    C["🧭 Curator"] -- "approves Managers<br/>sets Allocations" --> V
+    V -- "allocates capital" --> P["📒 PositionBook<br/>(owns every position)"]
+    M["🧑‍💻 Manager"] -- "first-loss stake" --> P
+    M -- "rebalance range only" --> P
+    P <--> U[("Uniswap v4 pool<br/>mWETH / mUSDC + KancyHook")]
+    K["⏰ Keeper"] -- "settleEpoch()" --> S["⚖️ EpochSettler"]
+    O["📈 Chainlink ETH/USD"] --> S
+    S -- "values positions,<br/>runs the waterfall" --> P
+    S -- "updates NAV,<br/>pays withdrawals" --> V
+```
+
 ### The three promises
 1. **Capital stays in the pool.** The protocol owns every v4 position. A Manager can only *rebalance* their range. The hook rejects any liquidity change not made by the protocol, so there is no side door to withdraw funds.
 2. **Managers lose first.** At the end of each Epoch, every Manager's position is valued at the **oracle** price. Any loss is taken from the Manager's stake before it touches Depositor capital.
 3. **The Scoreboard is honest.** Every result is written by the contracts and read from onchain events. Managers never report their own numbers.
+
+### One Epoch, start to finish
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Dep as Depositor
+    participant V as Vault
+    participant Man as Manager
+    participant PB as PositionBook
+    participant K as Keeper
+    participant ES as EpochSettler
+    participant O as Chainlink
+
+    Dep->>V: deposit USDC (sits idle until settlement)
+    Man->>PB: rebalance(range, swap) up to 12× per Epoch
+    Note over PB: Liquidity earns swap fees<br/>and takes price moves
+    K->>ES: settleEpoch() once the hour is over
+    ES->>O: read ETH price (staleness + 5% deviation checks)
+    ES->>PB: value every position at the oracle price
+    ES->>ES: profit → fees · loss → waterfall
+    ES->>V: update NAV, pay queued withdrawals
+    ES->>PB: apply new Allocations
+    ES->>K: pay 1 mUSDC bounty
+```
 
 ### What a Depositor sees after a Manager's bad Epoch (illustrative)
 
@@ -69,7 +114,33 @@ Each Manager *m* starts an Epoch with capital `C = S + A` (stake + allocated cap
 **If the Epoch lost money (the waterfall)**
 - `fromStake = min(loss, S)` comes out of the stake first.
 - `fromBackers = loss − fromStake` only reaches Vaults once the stake is gone.
+
+```mermaid
+flowchart TD
+    A["Epoch ends: value position at oracle price<br/>PnL = V − C"] --> B{"PnL ≥ 0?"}
+    B -- "Yes: profit" --> F["20% fee on backed share<br/>Curator takes 10% of it"]
+    F --> F2["Stake keeps its own return + fee<br/>Vaults get the rest"]
+    B -- "No: loss" --> L1["① Take loss from Manager stake"]
+    L1 --> L2{"Stake big enough?"}
+    L2 -- "Yes" --> Z["✅ Depositor loss = 0"]
+    L2 -- "No, stake wiped out" --> L3["② Remainder split across Vaults<br/>(only now do backers lose)"]
+    Z --> G{"Stake still ≥ required?"}
+    L3 --> G
+    G -- "No" --> GR["⚠️ Manager enters Grace"]
+```
+
 - If the stake falls below the required level, the Manager has **one Epoch of Grace** to top up. After that they are **Paused**, their position is closed and the capital goes back to the Vaults.
+
+```mermaid
+stateDiagram-v2
+    [*] --> SelfOnly: register with ≥ 1,000 USDC stake
+    SelfOnly --> Active: one full Epoch trading own stake
+    SelfOnly --> Grace: stake fell below required
+    Active --> Grace: loss pushed stake below required
+    Grace --> Active: topped up before next settlement
+    Grace --> Paused: no top-up (capital returned to Vaults)
+    Paused --> SelfOnly: register again / resume
+```
 
 Required stake: `max(1,000 USDC, minRatio × allocation)`. With the default 10% ratio, a Manager backed with 50,000 USDC needs at least a 5,000 USDC stake.
 
@@ -90,6 +161,20 @@ Required stake: `max(1,000 USDC, minRatio × allocation)`. With the default 10% 
 | Pool | mWETH/mUSDC, 0.30% fee, tick spacing 60 |
 | Faucet | 10,000 mUSDC + 5 mWETH per address per day |
 
+### Depositor lifecycle
+
+```mermaid
+flowchart LR
+    A["deposit()"] --> B["Shares minted at<br/>last settled NAV"]
+    B --> C["USDC idle until<br/>next settlement"]
+    C --> D["Allocated to Managers,<br/>earns or loses each Epoch"]
+    D --> E["requestWithdraw()"]
+    E --> F["Queued: still carries<br/>this Epoch's P&L"]
+    F --> G["Settlement burns shares<br/>at new NAV"]
+    G --> H["claim() USDC"]
+    E -. "cancel before settlement" .-> D
+```
+
 ### Attack resistance
 
 | Attack | Why it fails |
@@ -105,19 +190,43 @@ Required stake: `max(1,000 USDC, minRatio × allocation)`. With the default 10% 
 
 ## Architecture
 
-```
- Depositors ──USDC──▶ KancyVault (one per Curator, ERC-4626-style shares)
-                         │ allocations, applied at Epoch boundaries
-                         ▼
- Managers ──stake──▶ ManagerRegistry ──▶ PositionBook (owns every v4 position)
-   │ rebalance(tickLower, tickUpper, sellWeth, amountIn)   │ direct PoolManager calls
-   └────────────────────────────────────────────▼
-                                    Uniswap v4 PoolManager
-                                    pool: mWETH / mUSDC + KancyHook
-                                          │
-                     KancyHook     blocks outside liquidity changes, records swaps and fees
-                     EpochSettler  oracle valuation → loss waterfall → fees → withdrawal queue
-                     OracleAdapter Chainlink ETH/USD with staleness and deviation checks
+```mermaid
+flowchart TB
+    subgraph Users
+        D["Depositors"]
+        C["Curators"]
+        M["Managers / Manager bot"]
+        K["Keeper (anyone)"]
+    end
+    subgraph Kancy["Kancy contracts"]
+        VF["VaultFactory"] --> V["KancyVault<br/>ERC-4626-style shares"]
+        MR["ManagerRegistry<br/>stakes + status"]
+        PB["PositionBook<br/>owns all v4 positions"]
+        ES["EpochSettler<br/>waterfall + fees"]
+        OA["OracleAdapter"]
+        H["KancyHook<br/>liquidity guard"]
+    end
+    subgraph Uniswap["Uniswap v4"]
+        PM["PoolManager<br/>mWETH / mUSDC 0.30%"]
+    end
+    CL["Chainlink ETH/USD"]
+    IDX["Ponder indexer → Scoreboard"]
+    FE["Next.js frontend"]
+
+    D --> V
+    C --> VF
+    C --> V
+    M --> MR
+    M --> PB
+    K --> ES
+    PB -- "direct unlock callback" --> PM
+    PM -- "before/after hooks" --> H
+    H -. "reverts unless sender == PositionBook" .-> PM
+    ES --> PB
+    ES --> V
+    ES --> MR
+    CL --> OA --> ES
+    Kancy -. "events" .-> IDX --> FE
 ```
 
 | Contract | Job |
