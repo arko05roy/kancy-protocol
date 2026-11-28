@@ -70,6 +70,19 @@ flowchart LR
 2. **Managers lose first.** At the end of each Epoch, every Manager's position is valued at the **oracle** price. Any loss is taken from the Manager's stake before it touches Depositor capital.
 3. **The Scoreboard is honest.** Every result is written by the contracts and read from onchain events. Managers never report their own numbers.
 
+### Why it has to be a hook
+
+Remove `KancyHook` and none of the three promises hold. A vault alone can't make them, because a v4 pool is normally open to anyone. The hook closes it.
+
+| Hook callback | What it enforces | Promise it protects |
+|---|---|---|
+| `beforeInitialize` | Only the owner can create the pool, only once, only at 0.30% / tick spacing 60. One hook guards exactly one pool | All three |
+| `beforeAddLiquidity` / `beforeRemoveLiquidity` | Reverts unless `sender == PositionBook`. No one else, including PositionManager users, can add or remove liquidity | **1. Capital stays in the pool.** A Manager can't remove backed liquidity through a side door |
+| `beforeAddLiquidity` (same check) | Every unit of liquidity in the pool belongs to a known owner: a Manager's range (keyed by Manager address) or the protocol's base liquidity. No outsider can quietly add or pull liquidity to skew fees or prices around a settlement | **2. Managers lose first.** Every position can be valued and charged to a known Manager |
+| `afterSwap` | Counts every swap and its volume onchain and emits `KancySwap` with the post-swap price and tick, for every caller, so no swap goes unrecorded | **3. The Scoreboard is honest.** Fee and volume history comes from the pool itself, not from the Manager |
+
+In short: **PositionBook and EpochSettler do the accounting, and the hook makes the accounting trustworthy.** Without the hook, Kancy would be a vault that has to trust that nobody else touches the pool. With it, the pool itself refuses them.
+
 ### One Epoch, start to finish
 
 ```mermaid
@@ -204,7 +217,7 @@ flowchart TB
         PB["PositionBook<br/>owns all v4 positions"]
         ES["EpochSettler<br/>waterfall + fees"]
         OA["OracleAdapter"]
-        H["KancyHook<br/>liquidity guard"]
+        H["KancyHook<br/>pool guard + swap recorder"]
     end
     subgraph Uniswap["Uniswap v4"]
         PM["PoolManager<br/>mWETH / mUSDC 0.30%"]
@@ -231,7 +244,7 @@ flowchart TB
 
 | Contract | Job |
 |---|---|
-| `KancyHook` | Guards the one Kancy pool: only PositionBook can add or remove liquidity. Counts swaps and volume |
+| `KancyHook` | Makes the promises enforceable: binds exactly one pool, rejects every liquidity change not made by PositionBook, and records every swap onchain for the Scoreboard (see [Why it has to be a hook](#why-it-has-to-be-a-hook)) |
 | `PositionBook` | Owns every Manager's position (keyed by Manager address) plus protocol base liquidity. Runs rebalances |
 | `ManagerRegistry` | Registration, stakes, status (`SelfOnly` → `Active` → `Grace` → `Paused`) |
 | `KancyVault` / `VaultFactory` | Curator vaults: shares, limits, Manager list, target Allocations, withdrawal queue |
