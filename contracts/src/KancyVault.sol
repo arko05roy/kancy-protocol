@@ -5,6 +5,14 @@ import {ERC20} from "solmate/src/tokens/ERC20.sol";
 import {SafeTransferLib} from "solmate/src/utils/SafeTransferLib.sol";
 import {ManagerStatus, IManagerRegistry, IEpochSettler} from "./interfaces/IKancy.sol";
 
+interface IMorphoYieldVault {
+    function deposit(uint256 assets, address receiver) external returns (uint256 shares);
+    function withdraw(uint256 assets, address receiver, address owner) external returns (uint256 shares);
+    function balanceOf(address account) external view returns (uint256);
+    function previewRedeem(uint256 shares) external view returns (uint256);
+    function apyBps() external view returns (uint256);
+}
+
 /// @title KancyVault
 /// @notice One per Curator. ERC-4626-style shares over USDC. Deposits mint at the last settled NAV and sit idle until
 ///         the next settlement; withdrawals are queued and priced at the settlement NAV (PRD §6.5, §7.2).
@@ -33,6 +41,8 @@ contract KancyVault is ERC20 {
     event TargetSet(address indexed manager, uint256 amount);
     event ConfigQueued(uint16 curatorCutBps, uint16 minRatioBps, uint256 maxAllocation, uint64 effectiveEpoch);
     event VaultSettled(uint64 indexed epoch, uint256 nav, uint256 supply, uint256 withdrawShares, uint256 withdrawAssets);
+    event YieldVaultSet(address indexed yieldVault);
+    event YieldSwept(uint256 assets);
 
     struct Config {
         uint16 curatorCutBps; // share of the Manager performance fee, 0..5000
@@ -65,6 +75,8 @@ contract KancyVault is ERC20 {
     mapping(address => uint256) public target;
 
     uint256 public claimReserve;
+    IMorphoYieldVault public yieldVault;
+    uint256 public principalSwept;
     mapping(address => Request) public requests;
     mapping(uint64 => uint256) public epochWithdrawShares;
     mapping(uint64 => uint256) public epochWithdrawAssets;
@@ -121,8 +133,19 @@ contract KancyVault is ERC20 {
         return _managers;
     }
 
+    function yieldVaultAssets() public view returns (uint256) {
+        if (address(yieldVault) == address(0)) return 0;
+        uint256 shares = yieldVault.balanceOf(address(this));
+        return shares == 0 ? 0 : yieldVault.previewRedeem(shares);
+    }
+
+    function yieldEarned() external view returns (uint256) {
+        uint256 cur = yieldVaultAssets();
+        return cur > principalSwept ? cur - principalSwept : 0;
+    }
+
     function idle() public view returns (uint256) {
-        return asset.balanceOf(address(this)) - claimReserve;
+        return asset.balanceOf(address(this)) + yieldVaultAssets() - claimReserve;
     }
 
     function allocated() public view returns (uint256 t) {
@@ -157,6 +180,7 @@ contract KancyVault is ERC20 {
         asset.safeTransferFrom(msg.sender, address(this), assets);
         _mint(msg.sender, shares);
         emit Deposit(msg.sender, assets, shares);
+        _sweepIdle();
     }
 
     /// @notice Escrow shares until the current Epoch settles. Queued shares still carry this Epoch's P&L.
@@ -203,6 +227,7 @@ contract KancyVault is ERC20 {
         emit Claimed(user, r.epoch, r.shares, assets);
         r.shares = 0;
         claimReserve -= assets;
+        _ensureLiquid(assets);
         asset.safeTransfer(user, assets);
     }
 
@@ -329,7 +354,48 @@ contract KancyVault is ERC20 {
         }
     }
 
+    function setYieldVault(address _yieldVault) external onlyCurator {
+        if (address(yieldVault) != address(0)) {
+            uint256 cur = yieldVaultAssets();
+            if (cur > 0) {
+                yieldVault.withdraw(cur, address(this), address(this));
+                principalSwept = 0;
+            }
+        }
+        yieldVault = IMorphoYieldVault(_yieldVault);
+        emit YieldVaultSet(_yieldVault);
+        _sweepIdle();
+    }
+
+    function sweepIdleToYield() external {
+        _sweepIdle();
+    }
+
+    function _sweepIdle() internal {
+        if (address(yieldVault) == address(0)) return;
+        uint256 bal = asset.balanceOf(address(this));
+        if (bal <= claimReserve) return;
+        uint256 toSweep = bal - claimReserve;
+        asset.safeApprove(address(yieldVault), toSweep);
+        yieldVault.deposit(toSweep, address(this));
+        principalSwept += toSweep;
+        emit YieldSwept(toSweep);
+    }
+
+    function _ensureLiquid(uint256 needed) internal {
+        uint256 bal = asset.balanceOf(address(this));
+        if (bal >= needed || address(yieldVault) == address(0)) return;
+        uint256 deficit = needed - bal;
+        uint256 avail = yieldVaultAssets();
+        uint256 toPull = deficit > avail ? avail : deficit;
+        if (toPull > 0) {
+            yieldVault.withdraw(toPull, address(this), address(this));
+            principalSwept = toPull >= principalSwept ? 0 : principalSwept - toPull;
+        }
+    }
+
     function pushToBook(uint256 amount) external onlySettler {
+        _ensureLiquid(amount);
         asset.safeTransfer(book, amount);
     }
 }

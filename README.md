@@ -14,7 +14,12 @@
   <a href="docs/Kancy-PRD.md">PRD</a>
 </p>
 
-Kancy is a Uniswap v4 hook and vault system for actively managed ETH/USDC liquidity. Managers put up a USDC **first-loss stake**, Curators pick which Managers to back, and Depositors fund the Curators' vaults. When a Manager loses money, the loss comes out of the Manager's stake before any Depositor capital is touched.
+Kancy is a **Uniswap v4 hook and dual-yield vault system** for actively managed liquidity across crypto, 24/7 tokenized equities, and yield-bearing stables. Managers put up a USDC **first-loss stake**, Curators pick which Managers to back, and Depositors fund the Curators' vaults. When a Manager loses money, the loss comes out of the Manager's stake before any Depositor capital is touched.
+
+In **V2 (After-Hours Dual-Yield Hook)**:
+- **Idle-to-Morpho Dual-Yield (ERC-4626):** 100% of idle Depositor USDC automatically sweeps into `MorphoYieldVault` (`5.20%` Base APY) between swaps and pulls back just-in-time for allocations/withdrawals — zero idle drag for Curators.
+- **24/7 After-Hours Gap Shield (`beforeSwap` Dynamic Fees):** `KancyHook` automatically detects NYSE market hours and flips from `0.30%` regular spread to a `1.00%` dynamic surge spread on weekends/after-hours, while Managers' first-loss stakes absorb Monday-morning opening-bell gap risk.
+- **Multi-Market v4 Pools:** Live across **3 dynamic-fee pools** on Unichain Sepolia — `mWETH/mUSDC` (Crypto Core), `mNVDA/mUSDC` (24/7 Tokenized Equity), and `msUSDe/mUSDC` (Yield-Bearing Stable).
 
 Live at **[kancy-protocol.vercel.app](https://kancy-protocol.vercel.app)**, running on **Unichain Sepolia** (chain 1301).
 
@@ -82,10 +87,10 @@ Remove `KancyHook` and none of the three promises hold. A vault alone can't make
 
 | Hook callback | What it enforces | Promise it protects |
 |---|---|---|
-| `beforeInitialize` | Only the owner can create the pool, only once, only at 0.30% / tick spacing 60. One hook guards exactly one pool | All three |
+| `beforeInitialize` | Only the owner can initialize dynamic-fee (`DYNAMIC_FEE_FLAG`) or 0.30% / tick spacing 60 pools on this hook, supporting multi-market asset classes (`mWETH/mUSDC`, `mNVDA/mUSDC`, `msUSDe/mUSDC`) | All three |
 | `beforeAddLiquidity` / `beforeRemoveLiquidity` | Reverts unless `sender == PositionBook`. No one else, including PositionManager users, can add or remove liquidity | **1. Capital stays in the pool.** A Manager can't remove backed liquidity through a side door |
-| `beforeAddLiquidity` (same check) | Every unit of liquidity in the pool belongs to a known owner: a Manager's range (keyed by Manager address) or the protocol's base liquidity. No outsider can quietly add or pull liquidity to skew fees or prices around a settlement | **2. Managers lose first.** Every position can be valued and charged to a known Manager |
-| `afterSwap` | Counts every swap and its volume onchain and emits `KancySwap` with the post-swap price and tick, for every caller, so no swap goes unrecorded | **3. The Scoreboard is honest.** Fee and volume history comes from the pool itself, not from the Manager |
+| `beforeSwap` | Dynamically overrides the Uniswap v4 LP fee (`0.30%` during NYSE hours → `1.00%` After-Hours / Weekend Gap Shield surge spread) | **After-Hours Gap Shield.** Taxes weekend/after-hours flow automatically onchain |
+| `afterSwap` | Counts every swap and its volume onchain (total, per-pool, and after-hours) and emits `KancySwap` / `AfterHoursSwap` with the post-swap price and tick | **3. The Scoreboard is honest.** Fee and volume history comes from the pool itself, not from the Manager |
 
 In short: **PositionBook and EpochSettler do the accounting, and the hook makes the accounting trustworthy.** Without the hook, Kancy would be a vault that has to trust that nobody else touches the pool. With it, the pool itself refuses them.
 
@@ -308,22 +313,32 @@ See each folder's README for the full set of options.
 
 ---
 
-## Deployed addresses (Unichain Sepolia, chain 1301)
+## Deployed addresses (Unichain Sepolia, chain 1301 — V2 Live)
 
 | Contract | Address |
 |---|---|
-| KancyHook | `0x00f29BD8aEe149bC0d1414970e778926FEcD2a40` |
-| PositionBook | `0x4c0DE140F5Dad5Edfd597B9fc33E1EEDF35591c2` |
-| ManagerRegistry | `0x6A1841F872414f40BDdEc4d1Fe026E0d34Ad7055` |
-| EpochSettler | `0x97438bA98839DaD52F5869e662481B72B41F4635` |
-| VaultFactory | `0x9Fe33886698bbaDEe07e5e85b63DB88179bf4BD7` |
-| OracleAdapter | `0x8e33Fd0c463afb4D3b856c0B92017E46a53eF7A7` |
-| mUSDC | `0xba38ACbD29e5122695CdB25A6014034Fd319D5Fe` |
-| mWETH | `0x8916856F8a5FdB5d006725582145a57B36682BAe` |
+| **KancyHook (V2)** | `0xa48e9158F7621cCFA9523DdFb8fD390888902ac0` |
+| **MorphoYieldVault (ERC-4626, 5.20% APY)** | `0x72B38d420c061aC7B7CA73595abBA3b460147259` |
+| PositionBook | `0x62199c1Ae6110C103d01041b0064f6b3Da4cAEC4` |
+| ManagerRegistry | `0xEE682BDA0E828A1215B473b3866144815FAA9752` |
+| EpochSettler | `0x69c99dBCB66f67a5b8283B5c3daABdd374cC6940` |
+| VaultFactory | `0x6A4C4cbC95060f10073b410296E9A4d685fa34fB` |
+| OracleAdapter | `0x981a5ae5E5BFb33786797aE140e730347a04E6eA` |
+| mUSDC | `0x26b80DFeB66401225A98351Da4fb145e4aE0e167` |
+| mWETH | `0xa92D8fEa552cc987e7F259B0F1103B3954CD7ceC` |
+| mNVDA (Tokenized NVIDIA) | `0x1633589B650C95cfD17b245F31339Fb822D7eCC8` |
+| msUSDe (Staked USDe) | `0x142F35F6121e234d2Af86D3d556E5B8AdC9CE9c2` |
 | Chainlink ETH/USD | `0xd9c93081210dFc33326B2af4C2c11848095E6a9a` |
-| Pool ID | `0x17ad3f96e53909e4f698e0439770294e45a47e0ab22be4c285902b4fb11e2ea5` |
+| Pool ID (`mWETH / mUSDC`) | `0x66464cadd9cd4bdc6380eab0a096f62588a1ccc8153fad62a03b9c4076900b31` |
+| Pool ID (`mNVDA / mUSDC`) | `0xa3e579992c7af32c1cda3b55ebb3b3f05d2b268bd335edde9784c07d78675a18` |
+| Pool ID (`msUSDe / mUSDC`) | `0x535d6bd7391151bf7ad68849b7fed6b4b5e7abe1bb3cb3f28bba45d01ff4c1c9` |
 
-Demo Managers: good `0x9688cB16B6Ed1D4b34a3eF83e4C44796Fe0D70d8`, bad `0x50D6b008E5698eA9A76f5f9C3f17B56637D9C426`.
+**Seeded Curator Vaults (Morpho Dual-Yield active):**
+- `Steakhouse Dual-Yield USDC`: `0x1023a0Ff6A126eE714c4Be8CB9aEf87C7fb89dC3`
+- `Gauntlet 24/7 Equities Shield`: `0xC5B52dba329C28cD56a01D864b2e8688c85fdE63`
+- `Re7 Active Alpha Vault`: `0xeF1b09FB482690EC4899C94f8C998837F1333B3f`
+
+**Seeded Staked Managers:** `0xb8E078586b22CcbCcCB22cC0237a742C92c3140A` (Tight ETH/USDC MM), `0x9688cB16B6Ed1D4b34a3eF83e4C44796Fe0D70d8` (24/7 Equities Gap Quoter), `0x50D6b008E5698eA9A76f5f9C3f17B56637D9C426` (Aggressive Gamma Desk).
 
 The JSON version is in [`contracts/deployments/unichain-sepolia.json`](contracts/deployments/unichain-sepolia.json). RPC: `https://sepolia.unichain.org`.
 

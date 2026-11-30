@@ -4,21 +4,21 @@ pragma solidity 0.8.26;
 import {IHooks} from "v4-core/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/libraries/Hooks.sol";
+import {LPFeeLibrary} from "v4-core/libraries/LPFeeLibrary.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
-import {BeforeSwapDelta} from "v4-core/types/BeforeSwapDelta.sol";
+import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "v4-core/types/BeforeSwapDelta.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/types/PoolOperation.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 
 /// @title KancyHook
-/// @notice Guard hook for the single Kancy pool.
+/// @notice Guard + After-Hours Dynamic-Fee Gap Shield hook for Kancy Uniswap v4 pools.
 ///  - Only the PositionBook may add or remove liquidity (Promise 1: capital stays in the pool).
-///  - Only the owner may initialize a pool with this hook, and only one pool (fixed fee / tick spacing).
-///  - afterSwap records swap count and volume for the Scoreboard and emits an event.
-/// @dev `sender` in liquidity hooks is the address that called PoolManager.modifyLiquidity. PositionBook must
-///      therefore call the PoolManager directly (unlock callback), not route through PositionManager, or the
-///      guard would admit every PositionManager user.
+///  - Only the owner may initialize pools with this hook (supports multi-market pools: ETH, NVDA, sUSDe).
+///  - beforeSwap dynamically applies After-Hours / Weekend surge fees (1.00% vs 0.30% regular) on dynamic-fee pools
+///    to protect 24/7 tokenized-stock & active LP liquidity against Monday-morning gap risk.
+///  - afterSwap records per-pool & after-hours swap counts and volume for the Scoreboard.
 contract KancyHook is IHooks {
     using StateLibrary for IPoolManager;
 
@@ -32,6 +32,8 @@ contract KancyHook is IHooks {
 
     event PositionBookSet(address indexed positionBook);
     event PoolBound(PoolId indexed poolId);
+    event AfterHoursModeUpdated(bool overrideEnabled, bool active, uint24 activeFee);
+    event DynamicFeesUpdated(uint24 regularFee, uint24 afterHoursFee);
     /// @notice Signed amounts from the swapper's point of view (negative = paid into the pool).
     event KancySwap(
         PoolId indexed poolId,
@@ -41,21 +43,39 @@ contract KancyHook is IHooks {
         uint160 sqrtPriceX96,
         int24 tick
     );
+    event AfterHoursSwap(PoolId indexed poolId, address indexed sender, uint24 feeApplied, uint256 volume0, uint256 volume1);
 
-    uint24 public constant POOL_FEE = 3000; // 0.30%
+    uint24 public constant POOL_FEE = 3000; // 0.30% legacy fixed fee
     int24 public constant TICK_SPACING = 60;
 
     IPoolManager public immutable poolManager;
     address public immutable owner;
 
     address public positionBook;
-    PoolId public poolId;
+    PoolId public poolId; // primary pool (backwards-compatible)
     bool public poolBound;
+
+    /// @notice Multi-market pool registry.
+    PoolId[] public pools;
+    mapping(PoolId => bool) public isPoolBound;
+    mapping(PoolId => uint256) public poolSwapCount;
+    mapping(PoolId => uint256) public poolVolume0;
+    mapping(PoolId => uint256) public poolVolume1;
+
+    /// @notice Dynamic After-Hours / Weekend Gap Shield parameters.
+    uint24 public regularFee = 3000; // 0.30%
+    uint24 public afterHoursFee = 10_000; // 1.00% weekend / after-hours surge spread
+    bool public afterHoursOverride;
+    bool public forceAfterHours;
 
     uint256 public swapCount;
     /// @notice Cumulative absolute token volume (raw units).
     uint256 public volume0;
     uint256 public volume1;
+
+    uint256 public afterHoursSwapCount;
+    uint256 public afterHoursVolume0;
+    uint256 public afterHoursVolume1;
 
     constructor(IPoolManager _poolManager, address _owner) {
         poolManager = _poolManager;
@@ -76,7 +96,7 @@ contract KancyHook is IHooks {
             afterAddLiquidity: false,
             beforeRemoveLiquidity: true,
             afterRemoveLiquidity: false,
-            beforeSwap: false,
+            beforeSwap: true,
             afterSwap: true,
             beforeDonate: false,
             afterDonate: false,
@@ -95,6 +115,42 @@ contract KancyHook is IHooks {
         emit PositionBookSet(_positionBook);
     }
 
+    /// @notice Toggle After-Hours / Weekend Gap Shield override (for live demos or emergency volatility).
+    function setAfterHoursMode(bool _overrideEnabled, bool _forceActive) external {
+        if (msg.sender != owner) revert NotOwner();
+        afterHoursOverride = _overrideEnabled;
+        forceAfterHours = _forceActive;
+        bool active = isAfterHours();
+        emit AfterHoursModeUpdated(_overrideEnabled, active, active ? afterHoursFee : regularFee);
+    }
+
+    function setDynamicFees(uint24 _regularFee, uint24 _afterHoursFee) external {
+        if (msg.sender != owner) revert NotOwner();
+        if (_regularFee > 100_000 || _afterHoursFee > 100_000) revert InvalidPoolConfig();
+        regularFee = _regularFee;
+        afterHoursFee = _afterHoursFee;
+        emit DynamicFeesUpdated(_regularFee, _afterHoursFee);
+    }
+
+    /// @notice True when NYSE is closed (Saturday/Sunday UTC or outside 13:30–20:00 UTC) or overridden.
+    function isAfterHours() public view returns (bool) {
+        if (afterHoursOverride) return forceAfterHours;
+        // 1970-01-01 was Thursday (day 4). (days + 4) % 7: 0=Sun, 6=Sat
+        uint256 dayOfWeek = ((block.timestamp / 1 days) + 4) % 7;
+        if (dayOfWeek == 0 || dayOfWeek == 6) return true;
+        uint256 secOfDay = block.timestamp % 1 days;
+        // NYSE regular hours: 13:30 UTC (48600s) to 20:00 UTC (72000s)
+        return secOfDay < 48_600 || secOfDay >= 72_000;
+    }
+
+    function currentFee() public view returns (uint24) {
+        return isAfterHours() ? afterHoursFee : regularFee;
+    }
+
+    function poolCount() external view returns (uint256) {
+        return pools.length;
+    }
+
     // ---------------------------------------------------------------- active hooks
 
     function beforeInitialize(address sender, PoolKey calldata key, uint160)
@@ -103,11 +159,18 @@ contract KancyHook is IHooks {
         returns (bytes4)
     {
         if (sender != owner) revert NotOwner();
-        if (poolBound) revert PoolAlreadyBound();
-        if (key.fee != POOL_FEE || key.tickSpacing != TICK_SPACING) revert InvalidPoolConfig();
-        poolBound = true;
-        poolId = key.toId();
-        emit PoolBound(poolId);
+        PoolId id = key.toId();
+        if (isPoolBound[id]) revert PoolAlreadyBound();
+        bool validFee = key.fee == POOL_FEE || key.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG;
+        if (!validFee || key.tickSpacing != TICK_SPACING) revert InvalidPoolConfig();
+
+        isPoolBound[id] = true;
+        pools.push(id);
+        if (!poolBound) {
+            poolBound = true;
+            poolId = id;
+        }
+        emit PoolBound(id);
         return IHooks.beforeInitialize.selector;
     }
 
@@ -131,6 +194,19 @@ contract KancyHook is IHooks {
         return IHooks.beforeRemoveLiquidity.selector;
     }
 
+    function beforeSwap(address, PoolKey calldata key, SwapParams calldata, bytes calldata)
+        external
+        view
+        onlyPoolManager
+        returns (bytes4, BeforeSwapDelta, uint24)
+    {
+        uint24 lpFeeOverride = 0;
+        if (key.fee == LPFeeLibrary.DYNAMIC_FEE_FLAG) {
+            lpFeeOverride = currentFee() | LPFeeLibrary.OVERRIDE_FEE_FLAG;
+        }
+        return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, lpFeeOverride);
+    }
+
     function afterSwap(address sender, PoolKey calldata key, SwapParams calldata, BalanceDelta delta, bytes calldata)
         external
         onlyPoolManager
@@ -138,12 +214,28 @@ contract KancyHook is IHooks {
     {
         int128 a0 = delta.amount0();
         int128 a1 = delta.amount1();
+        uint256 v0 = _abs(a0);
+        uint256 v1 = _abs(a1);
+        PoolId id = key.toId();
+
         unchecked {
             swapCount++;
+            poolSwapCount[id]++;
         }
-        volume0 += _abs(a0);
-        volume1 += _abs(a1);
-        PoolId id = key.toId();
+        volume0 += v0;
+        volume1 += v1;
+        poolVolume0[id] += v0;
+        poolVolume1[id] += v1;
+
+        if (isAfterHours()) {
+            unchecked {
+                afterHoursSwapCount++;
+            }
+            afterHoursVolume0 += v0;
+            afterHoursVolume1 += v1;
+            emit AfterHoursSwap(id, sender, currentFee(), v0, v1);
+        }
+
         (uint160 sqrtPriceX96, int24 tick,,) = poolManager.getSlot0(id);
         emit KancySwap(id, sender, a0, a1, sqrtPriceX96, tick);
         return (IHooks.afterSwap.selector, 0);
@@ -184,14 +276,6 @@ contract KancyHook is IHooks {
         BalanceDelta,
         bytes calldata
     ) external pure returns (bytes4, BalanceDelta) {
-        revert HookNotImplemented();
-    }
-
-    function beforeSwap(address, PoolKey calldata, SwapParams calldata, bytes calldata)
-        external
-        pure
-        returns (bytes4, BeforeSwapDelta, uint24)
-    {
         revert HookNotImplemented();
     }
 

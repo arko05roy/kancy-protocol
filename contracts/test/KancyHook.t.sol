@@ -22,7 +22,7 @@ contract KancyHookTest is Test, Deployers {
 
     uint160 constant FLAGS = uint160(
         Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG
-            | Hooks.AFTER_SWAP_FLAG
+            | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
     );
 
     function setUp() public {
@@ -48,12 +48,12 @@ contract KancyHookTest is Test, Deployers {
         assertEq(PoolId.unwrap(hook.poolId()), PoolId.unwrap(key.toId()));
     }
 
-    function test_init_secondPoolReverts() public {
-        // a different pair, same hook -> PoolAlreadyBound
+    function test_init_multiMarketPoolsAllowed() public {
+        // Multi-market support: owner can bind additional asset-class pools (e.g. mNVDA/mUSDC, msUSDe/mUSDC)
         Currency c2 = deployMintAndApproveCurrency();
         (Currency a, Currency b) = c2 < currency1 ? (c2, currency1) : (currency1, c2);
-        vm.expectRevert();
         manager.initialize(PoolKey(a, b, 3000, 60, IHooks(address(hook))), SQRT_PRICE_1_1);
+        assertEq(hook.poolCount(), 2);
     }
 
     function test_init_wrongFeeReverts() public {
