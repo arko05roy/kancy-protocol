@@ -63,24 +63,24 @@ export const PERFORMANCE_FEE = 0.2;
 export const MARKETS = [
   {
     pair: "mWETH / mUSDC",
-    category: "Crypto Core",
+    category: "Crypto",
     poolId: dep.poolId,
-    badge: "Active First-Loss",
-    desc: "Chainlink ETH/USD oracle-settled active liquidity with dynamic After-Hours surge spread.",
+    badge: "Volatile",
+    desc: "Actively managed ETH liquidity, settled against the Chainlink ETH/USD feed.",
   },
   {
     pair: "mNVDA / mUSDC",
-    category: "24/7 Tokenized Equity",
+    category: "Tokenized equity",
     poolId: dep.nvdaPoolId,
-    badge: "Weekend Gap Shield",
-    desc: "24/7 onchain NVIDIA liquidity. Managers stake first-loss collateral to absorb Monday-morning opening gaps.",
+    badge: "Session-aware fees",
+    desc: "Continuous liquidity for tokenized NVIDIA, with higher fees outside US market hours.",
   },
   {
     pair: "msUSDe / mUSDC",
-    category: "Yield-Bearing Stable",
+    category: "Stablecoin",
     poolId: dep.susdePoolId,
-    badge: "Pure-Spread Alpha",
-    desc: "Zero ETH-beta noise — institutional fixed-income spread quoting backed by Morpho dual-yield.",
+    badge: "Stable",
+    desc: "Tight-range stablecoin liquidity, with idle capital earning Morpho lending yield.",
   },
 ] as const;
 

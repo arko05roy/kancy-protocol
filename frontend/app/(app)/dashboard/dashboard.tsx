@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useAccount, useReadContracts, useWriteContract } from "wagmi";
+import { useAccount, useReadContracts } from "wagmi";
 import { CountUp } from "@/components/fx";
 import { ResultCard } from "@/components/result-card";
 import { Panel, PageHead, Split } from "@/components/ui";
@@ -9,6 +9,7 @@ import { MARKETS, kancyHook, morphoYield } from "@/lib/contracts";
 import { toUsd, usd } from "@/lib/format";
 import { useManagers, useProtocol, useVaults } from "@/lib/hooks";
 import { useLatestResults } from "@/lib/indexer";
+import { useTx } from "@/lib/tx";
 
 const ACTIONS = [
   { href: "/vaults", title: "Deposit into a vault", body: "Earn Morpho base yield + Uniswap v4 LP fees with a Manager's stake in front of you." },
@@ -23,7 +24,8 @@ export function Dashboard() {
   const { managers } = useManagers();
   const { vaults } = useVaults();
   const latest = useLatestResults(4);
-  const { writeContract, isPending: toggling } = useWriteContract();
+  const { run, busy } = useTx();
+  const toggling = busy === "After-Hours Mode";
 
   const { data: v2Data, refetch: refetchV2 } = useReadContracts({
     contracts: [
@@ -82,17 +84,15 @@ export function Dashboard() {
               <button
                 type="button"
                 className="text-link"
-                disabled={toggling}
-                onClick={() =>
-                  writeContract(
-                    {
-                      ...kancyHook,
-                      functionName: "setAfterHoursMode",
-                      args: [true, !isAfterHours],
-                    },
-                    { onSuccess: () => setTimeout(() => refetchV2(), 2500) },
-                  )
-                }
+                disabled={Boolean(busy)}
+                onClick={async () => {
+                  const ok = await run("After-Hours Mode", {
+                    ...kancyHook,
+                    functionName: "setAfterHoursMode",
+                    args: [true, !isAfterHours],
+                  });
+                  if (ok) await refetchV2();
+                }}
               >
                 {toggling ? "Switching..." : isAfterHours ? "Switch to Regular Hours →" : "Simulate Weekend Mode →"}
               </button>

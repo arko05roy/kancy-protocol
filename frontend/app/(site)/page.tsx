@@ -3,91 +3,181 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useState } from "react";
-import { Art, CountUp, Reveal, Tilt } from "@/components/fx";
+import { useReadContracts } from "wagmi";
+import { Art, CountUp, Reveal } from "@/components/fx";
 import { LossLab } from "@/components/loss-lab";
-import { PixelText } from "@/components/pixel-text";
 import { ResultCard } from "@/components/result-card";
 import { ButtonLink, SectionHead } from "@/components/ui";
+import { MARKETS, kancyHook, morphoYield } from "@/lib/contracts";
 import { toUsd } from "@/lib/format";
 import { useManagers, useProtocol, useVaults } from "@/lib/hooks";
 import { useLatestResults } from "@/lib/indexer";
 
-const OrbitScene = dynamic(() => import("@/components/orbit-scene"), { ssr: false });
+const HeroScene = dynamic(() => import("@/components/hero-scene"), { ssr: false });
+
+const PILLARS = [
+  {
+    eyebrow: "01 — Risk",
+    title: "First-loss capital",
+    body: "Every manager posts their own USDC ahead of depositor capital. Positions are marked to Chainlink at settlement, and any loss is absorbed by that stake before it reaches a depositor.",
+  },
+  {
+    eyebrow: "02 — Yield",
+    title: "No idle capital",
+    body: "Capital not deployed in a Uniswap v4 range is held in an ERC-4626 Morpho vault. Depositors earn swap fees on active liquidity and lending yield on the remainder.",
+  },
+  {
+    eyebrow: "03 — Market hours",
+    title: "Session-aware fees",
+    body: "For tokenized equities, the KancyHook raises the pool fee from 0.30% to 1.00% outside exchange hours, pricing in the overnight and weekend gap risk that LPs would otherwise carry.",
+  },
+];
 
 const ROLES = [
-  { href: "/vaults", art: "column", who: "Depositor", does: "Put mUSDC in a vault", body: "A Manager’s stake takes every loss before your deposit does. Exit through the queue at the end of any epoch.", cta: "Browse vaults" },
-  { href: "/manage", art: "torii", who: "Manager", does: "Post a stake, move a range", body: "Anyone can join with 1,000 mUSDC. Trade your range, keep your own returns and earn 20% of what you make for backers.", cta: "Open the console" },
-  { href: "/curate", art: "galaxy", who: "Curator", does: "Choose who gets capital", body: "Create a vault, set the minimum first-loss ratio, pick Managers and size each allocation.", cta: "Create a vault" },
+  {
+    href: "/vaults",
+    art: "column",
+    who: "Depositors",
+    does: "Earn on USDC with a first-loss buffer",
+    body: "Allocate to curated vaults. Returns come from swap fees and Morpho lending yield, and manager collateral sits between your deposit and any loss.",
+    cta: "View vaults",
+  },
+  {
+    href: "/manage",
+    art: "torii",
+    who: "Managers",
+    does: "Run liquidity strategies on your own capital",
+    body: "Post collateral, quote ranges across crypto, tokenized equities and stables, and earn a 20% performance fee on returns generated for depositors.",
+    cta: "Manager console",
+  },
+  {
+    href: "/curate",
+    art: "galaxy",
+    who: "Curators",
+    does: "Set risk parameters and allocate",
+    body: "Deploy a vault, define minimum collateral ratios and per-manager caps, and allocate capital across managers with a verifiable track record.",
+    cta: "Curator console",
+  },
 ];
 
 const EPOCH = [
-  ["Deposit", "USDC waits idle in the vault, so nobody can buy into an epoch whose result is already known."],
-  ["Trade", "Managers rebalance their range, at most 12 times per epoch. The vault owns the position the whole time."],
-  ["Value", "Anyone can settle. Every position is valued at the Chainlink price, not the pool price."],
-  ["Absorb", "Losses come out of the Manager’s stake first. Only what the stake cannot cover reaches depositors."],
-  ["Reallocate", "Withdrawals are paid, targets are applied and positions reopen for the next epoch."],
+  ["Deposit", "USDC enters a vault and is held in Morpho until the next allocation."],
+  ["Allocate", "The curator assigns capital to managers within their collateral limits."],
+  ["Provide liquidity", "Managers deploy ranges on Uniswap v4. The vault retains custody of every position."],
+  ["Settle", "Positions are marked to the Chainlink price. Settlement is permissionless."],
+  ["Distribute", "Losses are charged to manager collateral first. Withdrawals are processed and the next epoch begins."],
 ];
+
+const MARKET_META: Record<string, { logos: [string, string]; fee: string; settle: string }> = {
+  "mWETH / mUSDC": { logos: ["/logos/eth.svg", "/logos/usdc.svg"], fee: "0.30%", settle: "ETH / USD" },
+  "mNVDA / mUSDC": { logos: ["/logos/nvidia.svg", "/logos/usdc.svg"], fee: "0.30 → 1.00%", settle: "NVDA / USD" },
+  "msUSDe / mUSDC": { logos: ["/logos/usde.svg", "/logos/usdc.svg"], fee: "0.05%", settle: "sUSDe / USD" },
+};
+
+const PILLAR_ART = ["/art/brand/globe.png", "/art/brand/galaxy.png", "/art/brand/star.png"];
+
+const INTEGRATIONS = [
+  { name: "Uniswap v4", src: "/logos/uniswap.svg" },
+  { name: "Unichain", src: "/logos/unichain.svg" },
+  { name: "Chainlink", src: "/logos/chainlink.svg" },
+  { name: "Morpho" },
+];
+
+function Integrations() {
+  return (
+    <div className="hero-logos">
+      <span className="hero-logos-label">Integrated with</span>
+      <ul>
+        {INTEGRATIONS.map((l) => (
+          <li key={l.name}>
+            {l.src ? <img src={l.src} alt="" /> : <span className="hero-logo-glyph" aria-hidden="true">M</span>}
+            {l.name}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 const COMMANDS = "cd bots && pnpm install\nMANAGER_KEY=0x… MANAGER_STRATEGY=centered pnpm manager";
 
 function Hero() {
   return (
     <section className="hero">
+      <div className="hero-banner">
+        <HeroScene />
+      </div>
+
       <div className="hero-copy">
-        <Link href="/managers" className="hero-pill"><i className="dot" aria-hidden="true" />Live on Unichain Sepolia<span className="hero-pill-sep" />See the scoreboard <span className="arrow">→</span></Link>
-        <h1 className="hero-title">
-          <span className="hero-title-sans">Managed liquidity,</span>
-          <PixelText as="span" lines={["first-loss cover"]} rows={20} maxCell={4.2} className="hero-title-pixel" />
-        </h1>
-        <Reveal delay={0.35}>
-          <p className="lead hero-lead">
-            Deposit USDC into vaults that provide Uniswap v4 liquidity through independent strategy Managers.
-            Every Manager puts up their own capital as <b>first-loss cover</b>: if a strategy loses money, their stake pays before a cent of your deposit does.
+        <p className="hero-kicker">Kancy Protocol</p>
+        <h1 className="hero-headline">Liquidity that is insured before it is deployed.</h1>
+        <Reveal delay={0.12}>
+          <p className="hero-sub">
+            An onchain liquidity layer where every strategy is backed by its manager&rsquo;s own first-loss capital.
           </p>
           <div className="actions">
             <ButtonLink href="/dashboard" solid>Launch app</ButtonLink>
-            <ButtonLink href="/#cover">See how cover works</ButtonLink>
+            <ButtonLink href="/#architecture">Read the docs</ButtonLink>
           </div>
-          <ul className="hero-proof">
-            {["Manager stake absorbs losses first", "Valued at the Chainlink price", "Vault owns every position"].map((t) => (
-              <li key={t}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg>{t}</li>
-            ))}
-          </ul>
+          <Integrations />
         </Reveal>
       </div>
-      <div className="hero-orbit">
-        <OrbitScene label="A pixel galaxy inside two rings: depositor capital protected by the Manager stake" />
-      </div>
-      <Art name="mountains" className="hero-mountains" depth={30} />
-      <Art name="acropolis" className="hero-temple" depth={16} />
     </section>
   );
 }
 
 function LiveStats() {
-  const { epoch, price } = useProtocol();
+  const { price } = useProtocol();
   const { managers } = useManagers();
   const { vaults } = useVaults();
+  const { data: hookData } = useReadContracts({
+    contracts: [
+      { ...kancyHook, functionName: "poolCount" },
+      { ...morphoYield, functionName: "totalAssets" },
+    ],
+  });
+
+  const poolCount = hookData?.[0]?.result as bigint | undefined;
+  const morphoTotal = hookData?.[1]?.result as bigint | undefined;
   const staked = managers?.reduce((t, m) => t + toUsd(m.stake) + toUsd(m.pendingStake), 0);
   const deposits = vaults?.reduce((t, v) => t + toUsd(v.nav), 0);
-  const items: [string, number | undefined, number, string?][] = [
-    ["First-loss stake posted", staked, 0, "$"],
-    ["Held in vaults", deposits, 0, "$"],
-    ["Managers", managers?.length, 0],
-    ["Vaults", vaults?.length, 0],
-    ["Current epoch", epoch === undefined ? undefined : Number(epoch), 0],
-    ["ETH oracle price", price === undefined ? undefined : toUsd(price), 2, "$"],
-  ];
+
+  const coverage = staked !== undefined && deposits ? (staked / deposits) * 100 : undefined;
+  const inMorpho = morphoTotal === undefined ? undefined : toUsd(morphoTotal);
+  const morphoShare = inMorpho !== undefined && deposits ? Math.min(100, (inMorpho / deposits) * 100) : undefined;
+
   return (
-    <section className="live" aria-label="Live protocol numbers">
-      <dl>
-        {items.map(([label, value, digits, prefix]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd><CountUp value={value} digits={digits} prefix={prefix} /></dd>
-          </div>
-        ))}
-      </dl>
+    <section className="kstats" aria-label="Live protocol numbers">
+      <div className="kstats-head">
+        <span className="kstats-live"><i />Live onchain data</span>
+        <span className="kstats-sub">
+          {poolCount === undefined ? "—" : Number(poolCount)} markets · {managers?.length ?? "—"} managers · Unichain
+        </span>
+      </div>
+      <div className="kstats-grid">
+        <div className="stat-cell stat-hero">
+          <p className="stat-label">Total deposits</p>
+          <p className="stat-value"><CountUp value={deposits} digits={0} prefix="$" /></p>
+          <p className="stat-foot">Across all vaults</p>
+        </div>
+        <div className="stat-cell">
+          <p className="stat-label">First-loss collateral</p>
+          <p className="stat-value"><CountUp value={staked} digits={0} prefix="$" /></p>
+          <div className="stat-bar"><i style={{ width: `${Math.min(100, coverage ?? 0)}%` }} /></div>
+          <p className="stat-foot">{coverage === undefined ? "—" : `${coverage.toFixed(1)}%`} coverage</p>
+        </div>
+        <div className="stat-cell">
+          <p className="stat-label"><span className="hero-logo-glyph" aria-hidden="true">M</span>Earning in Morpho</p>
+          <p className="stat-value"><CountUp value={inMorpho} digits={0} prefix="$" /></p>
+          <div className="stat-bar"><i style={{ width: `${morphoShare ?? 0}%` }} /></div>
+          <p className="stat-foot">{morphoShare === undefined ? "—" : `${morphoShare.toFixed(0)}%`} of deposits</p>
+        </div>
+        <div className="stat-cell">
+          <p className="stat-label"><img src="/logos/chainlink.svg" alt="" />ETH / USD</p>
+          <p className="stat-value"><CountUp value={price === undefined ? undefined : toUsd(price)} digits={2} prefix="$" /></p>
+          <p className="stat-foot">Chainlink feed</p>
+        </div>
+      </div>
     </section>
   );
 }
@@ -100,14 +190,14 @@ function Latest() {
     <section className="section">
       <Reveal>
         <div className="section-head-row">
-          <SectionHead eyebrow="Track record" title="Latest settlements" lead="Written by the contracts at the end of each epoch. Nobody can edit them." />
-          <Link href="/managers" className="text-link">Full scoreboard <span className="arrow">→</span></Link>
+          <SectionHead eyebrow="Performance" title="Recent settlements" lead="Recorded onchain at the close of each epoch." />
+          <Link href="/managers" className="text-link">All managers <span className="arrow">→</span></Link>
         </div>
       </Reveal>
       <div className="cards cards-4">
         {rows.map((r, i) => (
           <Reveal key={`${r.manager}-${r.epoch}`} delay={i * 0.08}>
-            <Tilt><ResultCard r={r} /></Tilt>
+            <ResultCard r={r} />
           </Reveal>
         ))}
       </div>
@@ -122,7 +212,7 @@ function Terminal() {
       <div className="terminal-bar"><i /><i /><i /></div>
       <pre>
         {COMMANDS.split("\n").map((line) => <code key={line}><span>&gt;</span> {line}{"\n"}</code>)}
-        <code className="comment"># registers, rebalances each epoch, respects the limit<span className="caret" /></code>
+        <code className="comment"># registers, rebalances each epoch, stays within limits<span className="caret" /></code>
       </pre>
       <button type="button" className="btn btn-small" onClick={() => {
         navigator.clipboard?.writeText(COMMANDS);
@@ -139,9 +229,65 @@ export default function Home() {
       <Hero />
       <LiveStats />
 
+      <section className="section" id="markets">
+        <Reveal>
+          <div className="section-head-row">
+            <SectionHead
+              eyebrow="Markets"
+              title="Supported markets"
+              lead="Uniswap v4 pools across crypto, tokenized equities and stablecoins, each attached to the KancyHook."
+            />
+            <Link href="/dashboard" className="text-link">View all markets <span className="arrow">→</span></Link>
+          </div>
+        </Reveal>
+        <div className="cards cards-3">
+          {MARKETS.map((m, i) => (
+            <Reveal key={m.pair} delay={i * 0.08}>
+              <div className="market glow-card">
+                <div className="market-top">
+                  <span className="market-pair-logos">
+                    {MARKET_META[m.pair]?.logos.map((l) => <img key={l} src={l} alt="" />)}
+                  </span>
+                  <span className="market-tag">{m.badge}</span>
+                </div>
+                <p className="role-who">{m.category}</p>
+                <h3>{m.pair}</h3>
+                <p className="market-desc">{m.desc}</p>
+                <dl className="market-meta">
+                  <div><dt>Fee tier</dt><dd>{MARKET_META[m.pair]?.fee}</dd></div>
+                  <div><dt>Settlement</dt><dd>{MARKET_META[m.pair]?.settle}</dd></div>
+                </dl>
+              </div>
+            </Reveal>
+          ))}
+        </div>
+      </section>
+
+      <section className="section section-art" id="architecture">
+        <Reveal>
+          <SectionHead
+            eyebrow="Protocol"
+            title="Designed around who bears the loss"
+            lead="Kancy separates the capital that takes risk from the capital that earns yield, and enforces the order of losses in the contracts."
+          />
+        </Reveal>
+        <div className="cards cards-3">
+          {PILLARS.map((p, i) => (
+            <Reveal key={p.title} delay={i * 0.08}>
+              <div className="pillar glow-card">
+                <div className="pillar-art"><img src={PILLAR_ART[i]} alt="" /></div>
+                <p className="pillar-num">{p.eyebrow}</p>
+                <h3>{p.title}</h3>
+                <p>{p.body}</p>
+              </div>
+            </Reveal>
+          ))}
+        </div>
+      </section>
+
       <section className="section" id="cover">
         <Reveal>
-          <SectionHead eyebrow="How the cover works" title="Try to lose the depositor’s money" lead="Drag the loss. The contracts apply this exact waterfall at every settlement." />
+          <SectionHead eyebrow="Loss waterfall" title="How losses are allocated" lead="Adjust the loss to see how it is applied. The same waterfall is executed onchain at every settlement." />
         </Reveal>
         <LossLab />
       </section>
@@ -149,17 +295,17 @@ export default function Home() {
       <Latest />
 
       <section className="section" id="roles">
-        <Reveal><SectionHead eyebrow="Three roles" title="Pick your seat" lead="Deposit, manage or curate. Each role has its own console, and all three settle on the same schedule." /></Reveal>
+        <Reveal><SectionHead eyebrow="Participants" title="Three roles, one settlement cycle" lead="Depositors supply capital, managers deploy it, curators set the risk parameters." /></Reveal>
         <div className="cards cards-3">
           {ROLES.map((r, i) => (
             <Reveal key={r.who} delay={i * 0.1}>
-              <Tilt className="role">
+              <div className="role glow-card">
                 <div className="role-art"><img src={`/art/${r.art}.png`} alt="" /></div>
                 <p className="role-who">{r.who}</p>
                 <h3>{r.does}</h3>
                 <p>{r.body}</p>
                 <Link href={r.href} className="role-cta">{r.cta} <span className="arrow">→</span></Link>
-              </Tilt>
+              </div>
             </Reveal>
           ))}
         </div>
@@ -167,7 +313,7 @@ export default function Home() {
 
       <section className="section" id="epoch">
         <Reveal>
-          <SectionHead eyebrow="Lifecycle" title="One epoch, start to finish" lead="One hour on testnet. Everything that changes money happens at the boundary." />
+          <SectionHead eyebrow="Lifecycle" title="The epoch" lead="Capital moves only at epoch boundaries, so every state change is settled and auditable." />
         </Reveal>
         <ol className="timeline">
           {EPOCH.map(([title, body], i) => (
@@ -184,28 +330,25 @@ export default function Home() {
 
       <section className="section split-section" id="builders">
         <Reveal>
-          <SectionHead eyebrow="For builders" title="The Manager bot is open source" lead="Run the centered range strategy with your own key, or fork it and write a better one." />
+          <SectionHead eyebrow="Developers" title="Open-source manager tooling" lead="A reference strategy and SDK for running a manager. Use it as is or build your own." />
           <Terminal />
         </Reveal>
         <Art name="globe" className="split-art" depth={26} />
       </section>
 
-      <section className="closing">
+      <section className="closing closing-brand">
         <div className="closing-card">
-        <Art name="clouds" className="closing-cloud closing-left" depth={34} />
-        <Art name="clouds" className="closing-cloud closing-right" depth={18} />
-        <Reveal>
-          <p className="eyebrow">Get started</p>
-          <h2 className="hero-title closing-title">
-            <span className="hero-title-sans">Fund a vault.</span>
-            <PixelText as="span" lines={["the manager pays first"]} rows={18} maxCell={3.2} className="hero-title-pixel" />
-          </h2>
-          <p className="lead">Grab free testnet tokens, pick a vault and watch your first settlement land within the hour.</p>
-          <div className="actions">
-            <ButtonLink href="/dashboard" solid>Launch app</ButtonLink>
-            <ButtonLink href="/faucet">Get testnet tokens</ButtonLink>
-          </div>
-        </Reveal>
+          <Art name="clouds" className="closing-cloud closing-left" depth={34} />
+          <Art name="clouds" className="closing-cloud closing-right" depth={18} />
+          <Reveal>
+            <p className="hero-kicker">Kancy Protocol</p>
+            <h2 className="hero-headline closing-headline">Put capital behind managers who put up their own.</h2>
+            <div className="actions">
+              <ButtonLink href="/dashboard" solid>Launch app</ButtonLink>
+              <ButtonLink href="/#architecture">Read the docs</ButtonLink>
+            </div>
+            <Integrations />
+          </Reveal>
         </div>
       </section>
     </>

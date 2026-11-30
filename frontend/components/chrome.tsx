@@ -12,11 +12,10 @@ import { Art } from "./fx";
 import { TxButton } from "./ui";
 
 const LINKS = [
-  ["/#cover", "How it works"],
-  ["/#roles", "Roles"],
-  ["/#epoch", "Lifecycle"],
+  ["/#architecture", "Protocol"],
+  ["/#markets", "Markets"],
+  ["/#roles", "Participants"],
   ["/#builders", "Developers"],
-  ["/deck", "Deck"],
 ] as const;
 
 export function Mark() {
@@ -34,20 +33,28 @@ export function Mark() {
 export function Nav() {
   const path = usePathname();
   const [open, setOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   useEffect(() => setOpen(false), [path]);
+  useEffect(() => {
+    const on = () => setScrolled(window.scrollY > 12);
+    on();
+    window.addEventListener("scroll", on, { passive: true });
+    return () => window.removeEventListener("scroll", on);
+  }, []);
 
   return (
-    <header className="nav">
+    <header className={`nav ${scrolled ? "is-scrolled" : ""}`}>
       <nav className="nav-inner" aria-label="Main">
         <Link href="/" className="brand">
           <Mark />
-          <span><b>kancy</b><small>PROTOCOL</small></span>
+          <span className="brand-word">Kancy<em>Protocol</em></span>
         </Link>
         <div id="nav-links" className={`nav-links ${open ? "open" : ""}`}>
           {LINKS.map(([href, label]) => <Link key={href} href={href} onClick={() => setOpen(false)}>{label}</Link>)}
+          <a href="https://github.com/arko05roy/kancy-protocol" target="_blank" rel="noreferrer" className="nav-ext">GitHub <span aria-hidden="true">↗</span></a>
         </div>
         <div className="nav-tools">
-          <Link href="/dashboard" className="btn btn-solid btn-small">Launch app <span className="arrow" aria-hidden="true">→</span></Link>
+          <Link href="/dashboard" className="nav-cta">Launch app <span className="arrow" aria-hidden="true">→</span></Link>
           <button type="button" className="nav-toggle" aria-expanded={open} aria-controls="nav-links" aria-label="Menu" onClick={() => setOpen(!open)}>
             <i /><i />
           </button>
@@ -122,7 +129,7 @@ export function Footer() {
         <div className="footer-about">
           <Link href="/" className="brand">
             <Mark />
-            <span><b>kancy</b><small>PROTOCOL</small></span>
+            <span className="brand-word">Kancy<em>Protocol</em></span>
           </Link>
           <p className="footer-line">Managed Uniswap liquidity, backed by the Manager’s own capital.</p>
         </div>
